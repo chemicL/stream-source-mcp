@@ -1,0 +1,24 @@
+[versions]
+assertj = "3.27.7"
+checkstyle = "14.5.0"
+errorprone = "2.53.0"
+errorprone-plugin = "5.2.0"
+jspecify = "1.0.1"
+junit = "6.0.3"
+log4j = "2.25.5"
+nullaway = "0.14.4"
+stream-source = "0.8.0"
+
+[libraries]
+assertj-core = { module = "org.assertj:assertj-core", version.ref = "assertj" }
+errorprone-core = { module = "com.google.errorprone:error_prone_core", version.ref = "errorprone" }
+jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit" }
+log4j-core = { module = "org.apache.logging.log4j:log4j-core", version.ref = "log4j" }
+log4j-slf4j2-impl = { module = "org.apache.logging.log4j:log4j-slf4j2-impl", version.ref = "log4j" }
+nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
+stream-source = { module = "io.spring.streamsource:stream-source", version.ref = "stream-source" }
+
+[plugins]
+errorprone = { id = "net.ltgt.errorprone", version.ref = "errorprone-plugin" }

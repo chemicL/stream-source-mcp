@@ -1,0 +1,105 @@
+/*
+ * Copyright 2026-present the original author or authors.
+ */
+
+import net.ltgt.gradle.errorprone.CheckSeverity
+
+plugins {
+	id 'java-library'
+	id 'checkstyle'
+	alias(libs.plugins.errorprone)
+}
+
+description = 'MCP interaction scenarios on stream-source'
+group = 'io.spring.streamsource'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(25)
+	}
+	withSourcesJar()
+	withJavadocJar()
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	api libs.stream.source
+	api libs.jspecify
+
+	errorprone libs.errorprone.core
+	errorprone libs.nullaway
+
+	testImplementation libs.junit.jupiter
+	testImplementation libs.assertj.core
+
+	testRuntimeOnly libs.log4j.core
+	testRuntimeOnly libs.log4j.slf4j2.impl
+	testRuntimeOnly libs.junit.platform.launcher
+}
+
+// The project targets a Java 17 baseline, which compiling against the Java 25
+// toolchain would otherwise let newer language features and APIs slip past.
+tasks.withType(JavaCompile).configureEach {
+	options.release = 17
+	options.errorprone {
+		disableAllChecks = true
+		check('NullAway', CheckSeverity.ERROR)
+		option('NullAway:OnlyNullMarked', 'true')
+		option('NullAway:JSpecifyMode', 'true')
+	}
+}
+
+checkstyle {
+	toolVersion = libs.versions.checkstyle.get()
+	maxWarnings = 0
+}
+
+// Checkstyle requires a comment on every public element of the main sources, but
+// not a tag that would only repeat its type. Javadoc checks references, HTML and
+// syntax, and fails on any warning.
+tasks.named('checkstyleTest') {
+	enabled = false
+}
+
+tasks.named('javadoc', Javadoc) {
+	options.addStringOption('-release', '17')
+	options.addBooleanOption('Xdoclint:all,-missing', true)
+	options.addBooleanOption('Werror', true)
+}
+
+tasks.named('check') {
+	dependsOn tasks.named('javadoc')
+}
+
+tasks.withType(Jar).configureEach {
+	from(rootProject.file('LICENSE')) {
+		into 'META-INF'
+	}
+}
+
+tasks.withType(Test).configureEach {
+	useJUnitPlatform()
+	testLogging {
+		events 'failed'
+		exceptionFormat = 'full'
+	}
+}
+
+// On Java 17, stream-source has no virtual threads and runs its tasks on an executor
+// that is passed in, so the tests run on Java 17 as well as on the toolchain.
+def testJava17 = tasks.register('testJava17', Test) {
+	description = 'Runs the tests on Java 17.'
+	group = 'verification'
+	testClassesDirs = sourceSets.test.output.classesDirs
+	classpath = sourceSets.test.runtimeClasspath
+	javaLauncher = javaToolchains.launcherFor {
+		languageVersion = JavaLanguageVersion.of(17)
+	}
+}
+
+tasks.named('check') {
+	dependsOn testJava17
+}
