@@ -28,7 +28,7 @@ What it shows:
 - A call returns its result, and a failure is an exception.
 - Streams are a `Source` read in a loop, with no reactive types in the API.
 - Backpressure comes from blocking: a producer waits while its consumer falls behind.
-- Cancellation comes from closing a `Source` or interrupting a thread.
+- Cancellation comes from closing a `Source`, interrupting a thread, or a write that fails because the client has gone.
 
 For more details, see [DESIGN.md](DESIGN.md) and [FAQ.md](FAQ.md).
 
@@ -95,21 +95,17 @@ The server is tested by calling it directly, the way a transport would.
 
 The project has a Java 17 baseline.
 
-On Java 21+, the server runs streaming bodies, and the change feed delivers changes, on virtual threads by default.
-On Java 17, which has no virtual threads, pass in an `ExecutorService` instead:
+The server runs every request, including the body of a streaming answer, on the thread of the transport.
+On Java 21+, the change feed delivers changes on virtual threads by default.
+On Java 17, which has no virtual threads, pass it an `ExecutorService` instead:
 
 ```java
 ExecutorService executor = Executors.newCachedThreadPool();
 
 McpChangeFeed changes = new McpChangeFeed(executor);
-
-McpServer server = McpServer.builder()
-	.executor(executor)
-	.subscriptions(changes)
-	.build();
 ```
 
-Without one, `new McpChangeFeed()` and the first streaming answer of the server throw `IllegalStateException` on Java 17, as *stream-source* does.
+Without one, `new McpChangeFeed()` throws `IllegalStateException` on Java 17, as *stream-source* does.
 The client needs no executor: it reads each answer on the calling thread.
 
 The build uses a Java 25 toolchain, compiles for Java 17, and runs the tests on both Java 25 and Java 17.

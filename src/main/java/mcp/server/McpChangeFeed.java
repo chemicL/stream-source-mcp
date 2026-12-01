@@ -70,7 +70,8 @@ public final class McpChangeFeed {
 	}
 
 	/**
-	 * Feed a listen stream until the client cancels it or the feed is closed.
+	 * Feed a listen stream until sending to it fails, the thread is interrupted, or
+	 * the feed is closed.
 	 */
 	ListenResult listen(McpNotifier notifier) throws InterruptedException {
 		NotifierSink listener = new NotifierSink(notifier);

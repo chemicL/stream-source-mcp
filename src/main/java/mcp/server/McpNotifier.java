@@ -17,7 +17,9 @@ public interface McpNotifier {
 
 	/**
 	 * Send a notification, blocking while the client is not keeping up.
-	 * @throws InterruptedException if the request is cancelled while sending
+	 * @throws IOException if the transport fails to send it, such as when the client
+	 * has gone
+	 * @throws InterruptedException if the thread is interrupted while sending
 	 */
 	void notify(Notification notification) throws IOException, InterruptedException;
 

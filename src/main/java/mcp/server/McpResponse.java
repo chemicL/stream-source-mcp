@@ -73,8 +73,10 @@ public abstract class McpResponse<R extends mcp.schema.Result> {
 
 
 	/**
-	 * Produces a streaming response. Runs on its own thread, which is interrupted if
-	 * the client cancels the request.
+	 * Produces a streaming response. Runs on the thread of the transport that writes
+	 * the response, and calls the notifier from that thread only, since the transport
+	 * may not allow writes from other threads. If the client has gone, the next
+	 * notification fails.
 	 */
 	@FunctionalInterface
 	public interface Body<R extends mcp.schema.Result> {
@@ -82,7 +84,8 @@ public abstract class McpResponse<R extends mcp.schema.Result> {
 		/**
 		 * Send any notifications, then return the result.
 		 * @param notifier sends notifications to the client
-		 * @throws Exception sent to the client as an error that ends the stream
+		 * @throws Exception sent to the client as an error that ends the stream, unless
+		 * the thread was interrupted or the notifier failed
 		 */
 		R run(McpNotifier notifier) throws Exception;
 

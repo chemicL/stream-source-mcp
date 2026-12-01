@@ -42,8 +42,7 @@ This project uses four of its building blocks:
 - `Source`: a consumer receives items in a loop with `receiveNext()` and `next()`, and closes it when done.
 - `Sink`: a producer sends items with `send()`, and ends with `complete()`.
   `send()` blocks while the consumer is behind, which is the backpressure between the two.
-- `SourceTask`: runs a producer on its own thread, and returns the `Source` to receive from.
-  Closing that `Source` interrupts the producer.
+- `Producer`: code that sends items to a `Sink` it is given, on the calling thread.
 - `MultiSinkTask`: passes every item sent to it to any number of listeners, concurrently.
 
 ```java
@@ -95,7 +94,7 @@ McpTransportResponse response = server.handle(request);
 ```
 
 The transport sends the [McpTransportResponse](src/main/java/mcp/server/McpTransportResponse.java) to the client.
-It is a single result, a single error, or a `Source` of messages to stream.
+It is a single result, a single error, or a stream that the transport writes to a `Sink` of its own.
 
 
 ## Responses
@@ -114,21 +113,28 @@ McpTool.of("slow", request -> McpResponse.streaming(notifier -> {
 
 A streaming body is plain imperative code.
 It calls `notify()` for each notification and returns the result at the end.
-The server runs the body on its own thread through a `SourceTask`, and hands the transport the `Source` to read from.
+
+`handle()` returns before the body runs, so the transport knows whether to answer with `application/json` or `text/event-stream` before anything is sent.
+The transport then calls `writeTo(sink)` on the same thread, with a `Sink` that writes each message to the connection.
+The body runs inside that call, and each `notify()` is a `send()` to the transport's `Sink`.
 
 ```
-  Body (own thread)                SourceTask                Transport
-┌────────────────────────┐      ┌──────────────┐      ┌───────────────────────┐
-│ notifier.notify(...)   │ ───▶ │   Exchange   │ ───▶ │ while (receiveNext()) │
-│ return result          │      │              │      │     send next()       │
-└────────────────────────┘      └──────────────┘      └───────────────────────┘
+  Transport thread
+┌─────────────────────────────────────────────────────────────┐
+│ response = server.handle(request)                           │
+│ response.writeTo(sink)                                      │
+│   body: notifier.notify(...)  ──▶  sink.send(notification)  │
+│   body: return result         ──▶  sink.send(result)        │
+│   sink.complete()                                           │
+└─────────────────────────────────────────────────────────────┘
 ```
 
 This gives the server the properties it needs, without a reactive type:
 
-- `notify()` blocks while the client is behind, which holds back the body.
-- Closing the `Source` interrupts the body, which is how the request is cancelled.
-- A body may run as long as it needs, on a virtual thread.
+- `notify()` blocks while the client is behind, because writing to the connection blocks, and that holds back the body.
+- When the client has gone, the next `notify()` fails with the transport's `IOException`, which stops the body.
+- A request takes one thread from start to end, so context bound to that thread is there for the body.
+- A body may run as long as it needs, on a virtual thread if the transport answers on one.
 
 
 ## Errors
@@ -159,6 +165,16 @@ changes.broadcast(new ToolsListChangedNotification());
 Every open listen stream is a listener of a `MultiSinkTask`.
 `broadcast()` puts the change in its queue and returns.
 A fan-out task takes each change from the queue and sends it to all listen streams concurrently.
+The transport thread of each listen stream waits inside `writeTo()` until the stream ends, while the fan-out task sends to its `Sink`.
+
+So the response of a listen stream is written by the threads of the fan-out task, not by the request thread.
+A servlet container allows that only in async mode, so a servlet transport calls `startAsync()` for a `subscriptions/listen` request before `writeTo()`, and completes the async context when `writeTo()` returns.
+Async mode does not change the thread, so this costs nothing.
+
+A listen stream also holds the thread that calls `writeTo()` for as long as it is open.
+On virtual threads, that is cheap.
+A servlet container that runs requests on platform threads ties up one of them for every listening client.
+Its transport can call `writeTo()` on a dedicated virtual thread instead, which frees the container thread.
 
 ```
   Application        MultiSinkTask                                   Listen streams
@@ -256,9 +272,15 @@ The cost of the backpressure is that a slow listener also slows down the handler
 
 # Cancellation
 
-A request is cancelled by closing the `Source` of its answer.
-On the server, closing it interrupts the thread of the streaming body.
+On the server, a stream stops when sending to its client fails.
+A servlet container, for example, does not interrupt the request thread when the client disconnects, and notices only when a write to the connection fails.
+A streaming body then gets an `IOException` from its next `notify()`, and a listen stream ends at the next change sent to it.
+Until then, a body that sends nothing keeps running, and a listen stream whose client has gone keeps its thread until the next change.
+
+A transport that learns of a disconnect in another way may interrupt the thread that writes the stream.
 An interrupt is cooperative: the body stops at the next blocking call that responds to it, such as `notify()`.
+
+On the client, a request is cancelled by closing the `Source` of its answer.
 A network transport would carry the cancellation across by closing the connection.
 
 The client closes the `Source` whenever it stops reading, which happens in three cases:
@@ -286,7 +308,7 @@ The API follows the shape of the `io.modelcontextprotocol.modern` packages of th
 | `McpChangeFeed.broadcast` | `feature.McpChangeFeed.broadcast` |
 | `McpResponse.result` / `streaming` | `server.McpSyncResponse.result` / `streaming` |
 | `McpNotifier` | `server.McpSyncNotifier` |
-| `McpTransportResponse` with a `Source` | `server.McpTransportResponse` with a `Flux` |
+| `McpTransportResponse.Streaming.writeTo(Sink)` | `server.McpTransportResponse` with a `Flux` |
 | `McpClient.builder`, `McpClient` | `client.McpClient.sync`, `client.McpSyncClient` |
 | `tools().list()`, `tool(name).arguments(...).call()` | the same on `McpSyncClient` |
 | `notifications(NotificationListener)` on a request | `progress(Consumer<ProgressParams>)` on a request |

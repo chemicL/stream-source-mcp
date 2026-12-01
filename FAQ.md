@@ -19,10 +19,10 @@ Where a reactive `Publisher` is still needed, *stream-source* has adapters in bo
 
 On virtual threads, yes.
 A virtual thread that blocks gives up its carrier thread, so a server can keep one thread per open stream without tying up operating system threads.
-*stream-source* runs its tasks on virtual threads by default on Java 21+, and that includes the streaming bodies and the delivery to listen streams here.
 
-The transport decides which thread calls `McpServer.handle()`.
-A server that answers on virtual threads gets the same benefit for request/response.
+The transport decides which thread calls `McpServer.handle()`, and the body of a streaming answer runs on that thread too.
+A transport that answers on virtual threads gets this benefit for request/response and request/stream alike.
+*stream-source* also runs its tasks on virtual threads by default on Java 21+, and that includes the delivery to listen streams here.
 
 ### Why does a call take a listener instead of returning a `Source`?
 

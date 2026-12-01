@@ -10,9 +10,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.jspecify.annotations.Nullable;
 
 import org.junit.jupiter.api.Test;
 
+import io.spring.streamsource.Sink;
 import io.spring.streamsource.Source;
 
 import mcp.McpException;
@@ -44,7 +48,20 @@ class McpServerTests {
 	}
 
 	private static McpServer serverWith(McpTool... tools) {
-		return TestThreads.serverBuilder().feature(ToolsFeature.of(tools)).build();
+		return McpServer.builder().feature(ToolsFeature.of(tools)).build();
+	}
+
+	// Writes a stream on the calling thread, as a transport does.
+	private static RecordingSink write(McpTransportResponse response) {
+		RecordingSink sink = new RecordingSink();
+		((McpTransportResponse.Streaming) response).writeTo(sink);
+		return sink;
+	}
+
+	// Writes a stream on a thread of its own, which stands in for the transport thread
+	// of the request. Closing the Source interrupts it.
+	private static Source<McpMessage> open(McpTransportResponse response) {
+		return TestThreads.sourceTask(((McpTransportResponse.Streaming) response)::writeTo).start();
 	}
 
 	private static List<McpMessage> drain(Source<McpMessage> source) throws Exception {
@@ -137,11 +154,27 @@ class McpServerTests {
 			return new CallToolResult("done");
 		})));
 
-		McpTransportResponse.Streaming response = (McpTransportResponse.Streaming) server.handle(callTool("slow"));
-		assertThat(drain(response.messages())).containsExactly(
+		RecordingSink sink = write(server.handle(callTool("slow")));
+		assertThat(sink.messages).containsExactly(
 				new ProgressNotification(1, 2.0, null),
 				new ProgressNotification(2, 2.0, null),
 				new CallToolResult("done"));
+		assertThat(sink.completed).isTrue();
+	}
+
+	@Test
+	void streamingBodyRunsOnTheThreadThatWritesTheStream() {
+		AtomicReference<Thread> bodyThread = new AtomicReference<>();
+		McpServer server = serverWith(McpTool.of("slow", request -> McpResponse.streaming(notifier -> {
+			bodyThread.set(Thread.currentThread());
+			return new CallToolResult("done");
+		})));
+
+		McpTransportResponse response = server.handle(callTool("slow"));
+		assertThat(bodyThread).hasNullValue();
+
+		write(response);
+		assertThat(bodyThread).hasValue(Thread.currentThread());
 	}
 
 	@Test
@@ -151,14 +184,33 @@ class McpServerTests {
 			throw new IOException("backend unavailable");
 		})));
 
-		McpTransportResponse.Streaming response = (McpTransportResponse.Streaming) server.handle(callTool("slow"));
-		assertThat(drain(response.messages())).containsExactly(
+		RecordingSink sink = write(server.handle(callTool("slow")));
+		assertThat(sink.messages).containsExactly(
 				new ProgressNotification(1),
 				new McpError(McpError.INTERNAL_ERROR, "backend unavailable"));
+		assertThat(sink.completed).isTrue();
 	}
 
 	@Test
-	void closingTheStreamCancelsTheTool() throws Exception {
+	void failedSendStopsTheToolAndCompletesTheSinkWithTheFailure() {
+		AtomicBoolean continued = new AtomicBoolean();
+		McpServer server = serverWith(McpTool.of("slow", request -> McpResponse.streaming(notifier -> {
+			notifier.notify(new ProgressNotification(1));
+			continued.set(true);
+			return new CallToolResult("never");
+		})));
+		IOException disconnected = new IOException("client disconnected");
+		RecordingSink sink = new RecordingSink(disconnected);
+
+		((McpTransportResponse.Streaming) server.handle(callTool("slow"))).writeTo(sink);
+
+		assertThat(continued).isFalse();
+		assertThat(sink.messages).isEmpty();
+		assertThat(sink.failure).isSameAs(disconnected);
+	}
+
+	@Test
+	void interruptingTheTransportThreadStopsTheTool() throws Exception {
 		AtomicBoolean interrupted = new AtomicBoolean();
 		McpServer server = serverWith(McpTool.of("hang", request -> McpResponse.streaming(notifier -> {
 			notifier.notify(new ProgressNotification(0));
@@ -172,7 +224,7 @@ class McpServerTests {
 			return new CallToolResult("never");
 		})));
 
-		try (Source<McpMessage> messages = ((McpTransportResponse.Streaming) server.handle(callTool("hang"))).messages()) {
+		try (Source<McpMessage> messages = open(server.handle(callTool("hang")))) {
 			assertThat(messages.receiveNext()).isTrue();
 			assertThat(messages.next()).isEqualTo(new ProgressNotification(0));
 		}
@@ -193,8 +245,7 @@ class McpServerTests {
 		assertThat(server.handle(callTool("maybe")))
 				.isEqualTo(McpTransportResponse.result(new CallToolResult("fast result")));
 		McpRequest slow = new McpRequest(McpMethods.TOOLS_CALL, new CallToolRequest("maybe", Map.of("slow", true)));
-		McpTransportResponse.Streaming response = (McpTransportResponse.Streaming) server.handle(slow);
-		assertThat(drain(response.messages())).containsExactly(
+		assertThat(write(server.handle(slow)).messages).containsExactly(
 				new ProgressNotification(1), new CallToolResult("slow result"));
 	}
 
@@ -203,10 +254,10 @@ class McpServerTests {
 	@Test
 	void eachListenStreamReceivesChangesUntilItCloses() throws Exception {
 		McpChangeFeed changes = TestThreads.changeFeed();
-		McpServer server = TestThreads.serverBuilder().subscriptions(changes).build();
+		McpServer server = McpServer.builder().subscriptions(changes).build();
 
-		Source<McpMessage> a = ((McpTransportResponse.Streaming) server.handle(LISTEN)).messages();
-		Source<McpMessage> b = ((McpTransportResponse.Streaming) server.handle(LISTEN)).messages();
+		Source<McpMessage> a = open(server.handle(LISTEN));
+		Source<McpMessage> b = open(server.handle(LISTEN));
 		awaitListeners(changes, 2);
 
 		changes.broadcast(new ToolsListChangedNotification());
@@ -227,9 +278,9 @@ class McpServerTests {
 	@Test
 	void closeGracefullyEndsListenStreamsWithAResult() throws Exception {
 		McpChangeFeed changes = TestThreads.changeFeed();
-		McpServer server = TestThreads.serverBuilder().subscriptions(changes).build();
+		McpServer server = McpServer.builder().subscriptions(changes).build();
 
-		Source<McpMessage> listen = ((McpTransportResponse.Streaming) server.handle(LISTEN)).messages();
+		Source<McpMessage> listen = open(server.handle(LISTEN));
 		awaitListeners(changes, 1);
 		changes.broadcast(new ToolsListChangedNotification());
 		server.closeGracefully();
@@ -240,14 +291,14 @@ class McpServerTests {
 	@Test
 	void broadcastWithoutListenersReturnsAndLaterListenersReceiveNewChanges() throws Exception {
 		McpChangeFeed changes = TestThreads.changeFeed();
-		McpServer server = TestThreads.serverBuilder().subscriptions(changes).build();
+		McpServer server = McpServer.builder().subscriptions(changes).build();
 
 		// Well past the capacity of the feed's queue, so a queue that kept them would block.
 		for (int i = 0; i < 10_000; i++) {
 			changes.broadcast(new ProgressNotification(i));
 		}
 
-		try (Source<McpMessage> listen = ((McpTransportResponse.Streaming) server.handle(LISTEN)).messages()) {
+		try (Source<McpMessage> listen = open(server.handle(LISTEN))) {
 			awaitListeners(changes, 1);
 			changes.broadcast(new ToolsListChangedNotification());
 			// Changes still queued when the stream opened may reach it first.
@@ -272,7 +323,7 @@ class McpServerTests {
 
 	@Test
 	void unknownMethodIsAnsweredWithMethodNotFound() {
-		McpServer server = TestThreads.serverBuilder().build();
+		McpServer server = McpServer.builder().build();
 
 		assertThat(server.handle(LIST_TOOLS))
 				.isEqualTo(McpTransportResponse.error(new McpError(McpError.METHOD_NOT_FOUND, "Method not found: tools/list")));
@@ -293,9 +344,48 @@ class McpServerTests {
 			}
 
 		};
-		McpServer.Builder builder = TestThreads.serverBuilder().feature(ToolsFeature.of());
+		McpServer.Builder builder = McpServer.builder().feature(ToolsFeature.of());
 
 		assertThatIllegalArgumentException().isThrownBy(() -> builder.feature(custom));
+	}
+
+
+	private static final class RecordingSink implements Sink<McpMessage> {
+
+		private final List<McpMessage> messages = new ArrayList<>();
+
+		private final @Nullable IOException sendFailure;
+
+		private boolean completed;
+
+		private @Nullable Throwable failure;
+
+		RecordingSink() {
+			this(null);
+		}
+
+		RecordingSink(@Nullable IOException sendFailure) {
+			this.sendFailure = sendFailure;
+		}
+
+		@Override
+		public void send(McpMessage item) throws IOException {
+			if (this.sendFailure != null) {
+				throw this.sendFailure;
+			}
+			this.messages.add(item);
+		}
+
+		@Override
+		public void complete() {
+			this.completed = true;
+		}
+
+		@Override
+		public void completeExceptionally(Throwable cause) {
+			this.failure = cause;
+		}
+
 	}
 
 }

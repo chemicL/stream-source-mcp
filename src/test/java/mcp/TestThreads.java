@@ -13,11 +13,10 @@ import io.spring.streamsource.task.Producer;
 import io.spring.streamsource.task.SourceTask;
 
 import mcp.server.McpChangeFeed;
-import mcp.server.McpServer;
 
 /**
- * Creates the server, change feed and source tasks for tests: with the default
- * virtual threads on Java 21+, and with a cached thread pool on Java 17.
+ * Creates change feeds and source tasks for tests: with the default virtual threads
+ * on Java 21+, and with a cached thread pool on Java 17.
  */
 public final class TestThreads {
 
@@ -25,11 +24,6 @@ public final class TestThreads {
 			(Runtime.version().feature() < 21 ? Executors.newCachedThreadPool() : null);
 
 	private TestThreads() {
-	}
-
-	public static McpServer.Builder serverBuilder() {
-		McpServer.Builder builder = McpServer.builder();
-		return (EXECUTOR != null ? builder.executor(EXECUTOR) : builder);
 	}
 
 	public static McpChangeFeed changeFeed() {

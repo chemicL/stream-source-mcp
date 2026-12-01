@@ -6,7 +6,8 @@ package mcp.server;
 
 import java.util.Objects;
 
-import io.spring.streamsource.Source;
+import io.spring.streamsource.Sink;
+import io.spring.streamsource.task.Producer;
 
 import mcp.schema.McpError;
 import mcp.schema.McpMessage;
@@ -35,10 +36,11 @@ public abstract class McpTransportResponse {
 	}
 
 	/**
-	 * Send a stream of messages, which ends with a result or error.
+	 * Send the messages that the producer sends to its sink, which end with a result
+	 * or error.
 	 */
-	public static McpTransportResponse streaming(Source<McpMessage> messages) {
-		return new Streaming(messages);
+	public static McpTransportResponse streaming(Producer<McpMessage> producer) {
+		return new Streaming(producer);
 	}
 
 
@@ -114,21 +116,25 @@ public abstract class McpTransportResponse {
 
 	/**
 	 * Notifications followed by a result or error, which a failure in the stream
-	 * also ends with. Closing the {@code Source} cancels the request.
+	 * also ends with. The stream stops early if sending to the sink fails, such as
+	 * when the client has gone, or if the thread that writes it is interrupted.
 	 */
 	public static final class Streaming extends McpTransportResponse {
 
-		private final Source<McpMessage> messages;
+		private final Producer<McpMessage> producer;
 
-		private Streaming(Source<McpMessage> messages) {
-			this.messages = Objects.requireNonNull(messages, "messages must not be null");
+		private Streaming(Producer<McpMessage> producer) {
+			this.producer = Objects.requireNonNull(producer, "producer must not be null");
 		}
 
 		/**
-		 * Return the messages to send, which the transport reads and closes.
+		 * Send the messages to the sink on the calling thread, blocking while it
+		 * applies backpressure, and complete it: normally after the result or error,
+		 * or exceptionally if sending fails or the thread is interrupted, in which
+		 * case the thread keeps its interrupt status.
 		 */
-		public Source<McpMessage> messages() {
-			return this.messages;
+		public void writeTo(Sink<McpMessage> sink) {
+			this.producer.produceAndComplete(sink);
 		}
 
 	}
